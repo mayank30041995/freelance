@@ -1,25 +1,46 @@
-FROM node:21-alpine3.18 as builder
+
+# syntax=docker/dockerfile:1.7
+
+# =========================
+# Stage 1: Builder
+# =========================
+FROM node:22-alpine AS builder
 
 WORKDIR /app
+
 COPY package*.json ./
 COPY tsconfig.json ./
-COPY .npmrc ./
 COPY src ./src
 COPY tools ./tools
-# RUN npm install -g npm@latest
-RUN npm ci && npm run build
 
-FROM node:21-alpine3.18
+# Install all dependencies and compile TypeScript
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
+    --mount=type=secret,id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN \
+    npm ci && npm run build
+
+
+# =========================
+# Stage 2: Production
+# =========================
+FROM node:22-alpine AS production
 
 WORKDIR /app
+
 RUN apk add --no-cache curl
+
 COPY package*.json ./
 COPY tsconfig.json ./
-COPY .npmrc ./
+
 RUN npm install -g pm2
-RUN npm ci --production
+
+# Install production dependencies
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
+    --mount=type=secret,id=NODE_AUTH_TOKEN,env=NODE_AUTH_TOKEN \
+    npm ci --omit=dev
+
+# Copy compiled application
 COPY --from=builder /app/build ./build
 
-EXPOSE 4002
+EXPOSE 4007
 
-CMD [ "npm", "run", "start" ]
+CMD ["npm", "run", "start"]

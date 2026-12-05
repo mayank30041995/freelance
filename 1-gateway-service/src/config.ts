@@ -31,6 +31,8 @@ class Config {
   public REVIEW_BASE_URL: string | undefined;
   public REDIS_HOST: string | undefined;
   public ELASTIC_SEARCH_URL: string | undefined;
+  public ELASTIC_SEARCH_USERNAME: string | undefined;
+  public ELASTIC_SEARCH_PASSWORD: string | undefined;
 
   constructor() {
     this.JWT_TOKEN = process.env.JWT_TOKEN || '1234';
@@ -47,6 +49,8 @@ class Config {
     this.REVIEW_BASE_URL = process.env.REVIEW_BASE_URL || '';
     this.REDIS_HOST = process.env.REDIS_HOST || '';
     this.ELASTIC_SEARCH_URL = process.env.ELASTIC_SEARCH_URL || '';
+    this.ELASTIC_SEARCH_USERNAME = process.env.ELASTIC_SEARCH_USERNAME || '';
+    this.ELASTIC_SEARCH_PASSWORD = process.env.ELASTIC_SEARCH_PASSWORD || '';
   }
 }
 

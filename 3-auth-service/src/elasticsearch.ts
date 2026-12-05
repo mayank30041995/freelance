@@ -9,7 +9,11 @@ type GetResponse = estypes.GetResponse;
 const log: Logger = winstonLogger(`${config.ELASTIC_SEARCH_URL}`, 'authElasticSearchServer', 'debug');
 
 const elasticSearchClient = new Client({
-  node: `${config.ELASTIC_SEARCH_URL}`
+  node: `${config.ELASTIC_SEARCH_URL}`,
+  auth: {
+    username: config.ELASTIC_SEARCH_USERNAME!,
+    password: config.ELASTIC_SEARCH_PASSWORD!
+  }
 });
 
 async function checkConnection(): Promise<void> {

@@ -1,0 +1,520 @@
+
+import groovy.transform.Field
+
+@Field long m1 = System.currentTimeMillis()
+
+def groovyMethods
+
+def namespace = "production"
+def serviceName = "jobber-order"
+def service = "Jobber Orders"
+
+pipeline {
+    agent {
+        label 'Jenkins-Agent'
+    }
+
+    options {
+        skipDefaultCheckout(true)
+        timestamps()
+    }
+
+    tools {
+        nodejs 'NodeJS'
+    }
+
+    environment {
+        IMAGE_NAME = 'mayank30041995/jobber-order'
+        IMAGE_TAG = "stable-${BUILD_NUMBER}"
+        DOCKERHUB_CREDENTIALS = credentials('dockerhub')
+    }
+
+    stages {
+
+        stage('Cleanup Workspace') {
+            steps {
+                cleanWs()
+            }
+        }
+
+        // stage('Checkout') {
+        //     steps {
+        //         git branch: 'main',
+        //             credentialsId: 'github',
+        //             url: 'https://github.com/mayank30041995/freelance.git'
+
+        //         script {
+        //             env.GIT_COMMIT_SHORT = sh(
+        //                 script: 'git rev-parse --short HEAD',
+        //                 returnStdout: true
+        //             ).trim()
+
+        //             echo "Git Commit: ${env.GIT_COMMIT_SHORT}"
+        //         }
+        //     }
+        // }
+
+        stage('Checkout') {
+            steps {
+                checkout([
+                    $class: 'GitSCM',
+
+                    branches: [[name: '*/main']],
+
+                    userRemoteConfigs: [[
+                        url: 'https://github.com/mayank30041995/freelance.git',
+                        credentialsId: 'github'
+                    ]],
+
+                    extensions: [
+                        [
+                            $class: 'SparseCheckoutPaths',
+                            sparseCheckoutPaths: [
+                                [$class: 'SparseCheckoutPath', path: '7-order-service/'],
+                                [$class: 'SparseCheckoutPath', path: '10-jenkins-automation/']
+                            ]
+                        ],
+                        [
+                            $class: 'CloneOption',
+                            shallow: true,
+                            depth: 1,
+                            noTags: true,
+                            honorRefspec: true
+                        ]
+                    ]
+                ])
+
+                script {
+                    env.GIT_COMMIT_SHORT = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Git Commit: ${env.GIT_COMMIT_SHORT}"
+                }
+            }
+        }        
+
+        stage('Verify Node and NPM') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Node version:"
+                    node --version
+
+                    echo "NPM version:"
+                    npm --version
+
+                    npm_major=$(npm --version | cut -d. -f1)
+
+                    if [ "$npm_major" != "11" ]; then
+                        echo "ERROR: Expected npm 11"
+                        exit 1
+                    fi
+
+                    echo "Node and NPM verification successful."
+                '''
+            }
+        }
+
+        stage('Prepare Environment') {
+            steps {
+                script {
+                    groovyMethods = load(
+                        '10-jenkins-automation/functions.groovy'
+                    )
+                }
+
+                dir('7-order-service') {
+                    withCredentials([
+                        string(
+                            credentialsId: 'github-packages-token',
+                            variable: 'GITHUB_PACKAGES_TOKEN'
+                        )
+                    ]) {
+                        sh '''
+                            set -eu
+
+                            cleanup() {
+                                rm -f .npmrc
+                            }
+
+                            trap cleanup EXIT
+
+                            echo "Checking project directory..."
+                            echo "Current directory: $(pwd)"
+
+                            if [ ! -f package.json ]; then
+                                echo "ERROR: package.json not found!"
+                                ls -la
+                                exit 1
+                            fi
+
+                            printf '%s\\n' \
+                                '@mayank30041995:registry=https://npm.pkg.github.com' \
+                                "//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}" \
+                                > .npmrc
+
+                            echo "Installing dependencies..."
+
+                            npm ci
+
+                            echo "Building application..."
+
+                            npm run build
+
+                            echo "Dependencies installed and build completed."
+                        '''
+                    }
+                }
+            }
+        }
+        
+        stage('Lint Check') {
+            steps {
+                dir('7-order-service') {
+                    sh 'npm run lint:check'
+                }
+            }
+        }
+
+        stage('Code Format Check') {
+            steps {
+                dir('7-order-service') {
+                    sh 'npm run prettier:check'
+                }
+            }
+        }
+
+        stage('Unit Test') {
+            steps {
+                dir('7-order-service') {
+                    sh 'npm run test'
+                }
+            }
+        }
+
+        stage('Build and Push') {
+            steps {
+                dir('7-order-service') {
+                    withCredentials([
+                        string(
+                            credentialsId: 'github-packages-token',
+                            variable: 'GITHUB_PACKAGES_TOKEN'
+                        )
+                    ]) {
+                        sh '''
+                            set -eu
+
+                            cleanup() {
+                                rm -f .npmrc
+                                docker logout || true
+                            }
+
+                            trap cleanup EXIT
+
+                            echo "Preparing Docker build authentication..."
+
+                            printf '%s\\n' \
+                                '@mayank30041995:registry=https://npm.pkg.github.com' \
+                                "//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}" \
+                                > .npmrc
+
+                            echo "Logging in to Docker Hub..."
+
+                            echo "$DOCKERHUB_CREDENTIALS_PSW" | docker login \
+                                -u "$DOCKERHUB_CREDENTIALS_USR" \
+                                --password-stdin
+
+                            echo "Building Docker image..."
+
+                            docker build \
+                                --secret id=npmrc,src=.npmrc \
+                                -t "$IMAGE_NAME:$IMAGE_TAG" .
+
+                            echo "Creating additional image tags..."
+
+                            docker tag "$IMAGE_NAME:$IMAGE_TAG" \
+                                "$IMAGE_NAME:$GIT_COMMIT_SHORT"
+
+                            docker tag "$IMAGE_NAME:$IMAGE_TAG" \
+                                "$IMAGE_NAME:stable"
+
+                            echo "Pushing build-specific image..."
+
+                            docker push "$IMAGE_NAME:$IMAGE_TAG"
+
+                            echo "Pushing Git commit image..."
+
+                            docker push "$IMAGE_NAME:$GIT_COMMIT_SHORT"
+
+                            echo "Pushing stable image..."
+
+                            docker push "$IMAGE_NAME:stable"
+
+                            echo "All Docker images pushed successfully."
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Create New Pods') {
+            steps {
+                withCredentials([
+                    file(credentialsId: 'jenkins-kubeconfig', variable: 'KUBECONFIG')
+                ]) {
+                    script {
+                        echo "Deploying ${IMAGE_NAME}:${IMAGE_TAG} to Kubernetes..."
+
+                        def containerName = sh(
+                            script: """
+                                kubectl get deployment ${serviceName} \
+                                -n ${namespace} \
+                                -o jsonpath='{.spec.template.spec.containers[0].name}'
+                            """,
+                            returnStdout: true
+                        ).trim()
+
+                        if (!containerName) {
+                            error("Could not find a container in deployment ${serviceName}")
+                        }
+
+                        echo "Updating container: ${containerName}"
+
+                        sh """
+                            kubectl set image deployment/${serviceName} \
+                            ${containerName}=${IMAGE_NAME}:${IMAGE_TAG} \
+                            -n ${namespace}
+
+                            kubectl rollout status deployment/${serviceName} \
+                            -n ${namespace} \
+                            --timeout=180s
+                        """
+
+                        echo "Deployment completed successfully."
+                    }
+                }
+            }
+        }
+    }
+    post {
+
+        success {
+            script {
+                echo 'Jobber Orders pipeline completed successfully.'
+
+                long m2 = System.currentTimeMillis()
+
+                def durTime = groovyMethods.durationTime(m1, m2)
+                def author = groovyMethods.readCommitAuthor()
+
+                groovyMethods.notifySlack("", "jobber-jenkins", [
+                    [
+                        title: "BUILD SUCCEEDED: ${service} Service with build number ${env.BUILD_NUMBER}",
+                        title_link: "${env.BUILD_URL}",
+                        color: "good",
+                        text: "Created by: ${author}",
+                        "mrkdwn_in": ["fields"],
+                        fields: [
+                            [
+                                title: "Duration Time",
+                                value: "${durTime}",
+                                short: true
+                            ],
+                            [
+                                title: "Stage Name",
+                                value: "Production",
+                                short: true
+                            ]
+                        ]
+                    ]
+                ])
+
+                echo "Docker Image: ${IMAGE_NAME}:${IMAGE_TAG}"
+                echo "Git Commit Image: ${IMAGE_NAME}:${GIT_COMMIT_SHORT}"
+                echo "Stable Image: ${IMAGE_NAME}:stable"
+            }
+        }
+
+        failure {
+            script {
+                echo 'Jobber Orders pipeline failed. Check the stage logs.'
+
+                long m2 = System.currentTimeMillis()
+
+                def durTime = groovyMethods.durationTime(m1, m2)
+                def author = groovyMethods.readCommitAuthor()
+
+                groovyMethods.notifySlack("", "jobber-jenkins", [
+                    [
+                        title: "BUILD FAILED: ${service} Service with build number ${env.BUILD_NUMBER}",
+                        title_link: "${env.BUILD_URL}",
+                        color: "danger",
+                        text: "Created by: ${author}",
+                        "mrkdwn_in": ["fields"],
+                        fields: [
+                            [
+                                title: "Duration Time",
+                                value: "${durTime}",
+                                short: true
+                            ],
+                            [
+                                title: "Stage Name",
+                                value: "Production",
+                                short: true
+                            ]
+                        ]
+                    ]
+                ])
+            }
+        }
+
+        always {
+            script {
+                echo "Build number: ${BUILD_NUMBER}"
+                echo "Build result: ${currentBuild.currentResult}"
+
+                sh '''
+                    docker image rm "$IMAGE_NAME:$IMAGE_TAG" || true
+                    docker image rm "$IMAGE_NAME:stable" || true
+                    docker image rm "$IMAGE_NAME:$GIT_COMMIT_SHORT" || true
+                '''
+            }
+        }
+    }
+}
+
+
+
+
+//     stage("Prepare Environment") {
+//       steps {
+//         sh "[ -d pipeline ] || mkdir pipeline"
+//         dir("pipeline") {
+//           // Add your jenkins automation url to url field
+//           git branch: 'main', credentialsId: 'github', url: 'https://github.com/mayank30041995/freelance/tree/main/7-order-service'
+//           script {
+//             groovyMethods = load("functions.groovy")
+//           }
+//         }
+//         // Add your chat order url to url field
+//         git branch: 'main', credentialsId: 'github', url: 'https://github.com/mayank30041995/freelance/tree/main/7-order-service'
+//         sh 'npm install'
+//       }
+//     }
+
+//     stage("Lint Check") {
+//       steps {
+//         sh 'npm run lint:check'
+//       }
+//     }
+
+//     stage("Code Format Check") {
+//       steps {
+//         sh 'npm run prettier:check'
+//       }
+//     }
+
+//     stage("Unit Test") {
+//       steps {
+//         sh 'npm run test'
+//       }
+//     }
+
+//     stage("Build and Push") {
+//       steps {
+//         sh 'docker login -u $DOCKERHUB_CREDENTIAL_USR --password $DOCKERHUB_CREDENTIALS_PSW'
+//         sh "docker build -t $IMAGE_NAME ."
+//         sh "docker tag $IMAGE_NAME $IMAGE_NAME:$IMAGE_TAG"
+//         sh "docker tag $IMAGE_NAME $IMAGE_NAME:stable"
+//         sh "docker push $IMAGE_NAME:$IMAGE_TAG"
+//         sh "docker push $IMAGE_NAME:stable"
+//       }
+//     }
+
+//     stage("Clean Artifacts") {
+//       steps {
+//         sh "docker rmi $IMAGE_NAME:$IMAGE_TAG"
+//         sh "docker rmi $IMAGE_NAME:stable"
+//       }
+//     }
+
+//     stage("Create New Pods") {
+//       steps {
+//         withKubeCredentials(kubectlCredentials: [[caCertificate: '', clusterName: '', contextName: '', credentialsId: '', namespace: '', serverUrl: '']]) {
+//           script {
+//             def pods = groovyMethods.findPodsFromName("${namespace}", "${serviceName}")
+//             for (podName in pods) {
+//               sh """
+//                 kubectl delete -n ${namespace} pod ${podName}
+//                 sleep 10s
+//               """
+//             }
+//           }
+//         }
+//       }
+//     }
+//   }
+//   post {
+//     success {
+//       script {
+//         m2 = System.currentTimeMillis()
+//         def durTime = groovyMethods.durationTime(m1, m2)
+//         def author = groovyMethods.readCommitAuthor()
+//         groovyMethods.notifySlack("", "jobber-jenkins", [
+//         				[
+//         					title: "BUILD SUCCEEDED: ${service} Service with build number ${env.BUILD_NUMBER}",
+//         					title_link: "${env.BUILD_URL}",
+//         					color: "good",
+//         					text: "Created by: ${author}",
+//         					"mrkdwn_in": ["fields"],
+//         					fields: [
+//         						[
+//         							title: "Duration Time",
+//         							value: "${durTime}",
+//         							short: true
+//         						],
+//         						[
+//         							title: "Stage Name",
+//         							value: "Production",
+//         							short: true
+//         						],
+//         					]
+//         				]
+//         		]
+//         )
+//       }
+//     }
+//     failure {
+//       script {
+//         m2 = System.currentTimeMillis()
+//         def durTime = groovyMethods.durationTime(m1, m2)
+//         def author = groovyMethods.readCommitAuthor()
+//         groovyMethods.notifySlack("", "jobber-jenkins", [
+//         				[
+//         					title: "BUILD FAILED: ${service} Service with build number ${env.BUILD_NUMBER}",
+//         					title_link: "${env.BUILD_URL}",
+//         					color: "error",
+//         					text: "Created by: ${author}",
+//         					"mrkdwn_in": ["fields"],
+//         					fields: [
+//         						[
+//         							title: "Duration Time",
+//         							value: "${durTime}",
+//         							short: true
+//         						],
+//         						[
+//         							title: "Stage Name",
+//         							value: "Production",
+//         							short: true
+//         						],
+//         					]
+//         				]
+//         		]
+//         )
+//       }
+//     }
+//   }
+// }

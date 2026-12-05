@@ -54,6 +54,8 @@ export class GatewayServer {
         name: 'session',
         keys: [`${config.SECRET_KEY_ONE}`, `${config.SECRET_KEY_TWO}`],
         maxAge: 24 * 7 * 3600000,
+        // secure: false,
+        // sameSite: 'lax'
         secure: config.NODE_ENV !== 'development',
         ...(config.NODE_ENV !== 'development' && {
           sameSite: 'none'
@@ -71,6 +73,8 @@ export class GatewayServer {
     );
 
     app.use((req: Request, _res: Response, next: NextFunction) => {
+      // console.log('Session exists:', !!req.session);
+      // console.log('JWT exists:', !!req.session?.jwt);
       if (req.session?.jwt) {
         axiosAuthInstance.defaults.headers['Authorization'] = `Bearer ${req.session?.jwt}`;
         axiosBuyerInstance.defaults.headers['Authorization'] = `Bearer ${req.session?.jwt}`;

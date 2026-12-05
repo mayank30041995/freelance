@@ -10,7 +10,11 @@ class ElasticSearch {
 
   constructor() {
     this.elasticSearchClient = new Client({
-      node: config.ELASTIC_SEARCH_URL
+      node: config.ELASTIC_SEARCH_URL,
+      auth: {
+        username: config.ELASTIC_SEARCH_USERNAME!,
+        password: config.ELASTIC_SEARCH_PASSWORD!
+      }
     });
   }
 
